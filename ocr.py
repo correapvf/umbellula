@@ -83,12 +83,19 @@ def clean_df(df, variable_string):
 
     # Convert to numeric
     df_bak = df.copy()
+
     cols = ['latitude','longitude','depth','heading','altitude']
     cols = [col for col in cols if col in df]
     cols = [col for col in cols if col not in variable_string]
 
-    df[cols] = df[cols].apply(pd.to_numeric, errors='coerce')
+    # Store original decimal precision before numeric conversion
+    decimal_precision = {}
 
+    for col in cols:
+        decimal_precision[col] = (df[col].astype('string').str.split('.').str[-1].str.len())
+
+    df[cols] = df[cols].apply(pd.to_numeric, errors='coerce')
+    
     if 'datetime' in df:
         df['datetime'] = pd.to_datetime(df['datetime'], dayfirst=True, errors='coerce')
         df['datetime'] = (df['datetime'] - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
@@ -115,7 +122,49 @@ def clean_df(df, variable_string):
         index = (df[col] < (Q1 - 1.5 * IQR)) | (df[col] > (Q3 + 1.5 * IQR))
         df.loc[index, col] = np.nan
 
-    df[cols] = df[cols].interpolate(limit = window)
+    for col in cols:
+
+        # Identify valid values before interpolation
+        valid_before = df[col].notna()
+
+        # Perform interpolation
+        df[col] = df[col].interpolate(limit=window)
+
+        # Identify values actually filled by interpolation
+        filled_mask = ~valid_before & df[col].notna()
+
+        # Apply decimal rounding only to columns with stored precision
+        if col not in decimal_precision:
+            continue
+
+        valid_positions = np.flatnonzero(valid_before.to_numpy())
+        precision_values = decimal_precision[col].to_numpy()
+        col_position = df.columns.get_loc(col)
+
+        for pos in np.flatnonzero(filled_mask.to_numpy()):
+
+        insertion = np.searchsorted(valid_positions, pos)
+
+        # Find the nearest valid values before and after the gap
+        previous_pos = valid_positions[insertion - 1] if insertion > 0 else None
+        next_pos = valid_positions[insertion] if insertion < len(valid_positions) else None
+
+        # Determine the decimal precision from the original neighbors
+        neighbor_precisions = []
+
+        if previous_pos is not None:
+            neighbor_precisions.append(precision_values[previous_pos])
+
+        if next_pos is not None:
+            neighbor_precisions.append(precision_values[next_pos])
+
+        if not neighbor_precisions:
+            continue
+
+        decimals = max(neighbor_precisions)
+
+        # Round only the interpolated value
+        df.iat[pos, col_position] = round(float(df.iat[pos, col_position]),int(decimals))
 
     if 'datetime' in df:
         df['datetime'] = pd.to_datetime(df['datetime'], unit='s').dt.round('s')
